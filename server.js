@@ -92,7 +92,7 @@ const DEFAULT_CONFIG = {
     { videoId: 'sOnqjkJTMaA', title: 'Michael Jackson — Thriller',                   startSeconds: 565, bpm: 118 },
     { videoId: 'qxa9C2ESdrc', title: 'Macarena (Bayside Boys Remix)',                startSeconds: 0,   bpm: 103 },
     { videoId: '4bPGxLxogvw', title: 'Maître Gims — Sapés comme jamais (ft. Niska)', startSeconds: 0,   bpm: 100 },
-    { videoId: 'dguwagsajok', title: 'Bratisla Boys — Stach Stach',                  startSeconds: 30,  bpm: 135 },
+    { videoId: 'dguwagsajok', title: 'Bratisla Boys — Stach Stach',                  startSeconds: 30,  bpm: 158 },
     { videoId: 'gJLIiF15wjQ', title: 'Spice Girls — Wannabe',                        startSeconds: 49,  bpm: 110 },
     { videoId: 'ZRaOzXS1slI', title: 'Claude François — Alexandrie Alexandra',       startSeconds: 0,   bpm: 124 }
   ],

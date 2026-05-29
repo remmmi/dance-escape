@@ -93,8 +93,9 @@
 
   <!-- ============== ROSE PRINCIPALE (pivoine cabbage) ============== -->
   <g transform="translate(212 212)">
-    <!-- Ombre portée -->
-    <ellipse cx="3" cy="30" rx="32" ry="6" fill="#3D1610" opacity=".18"/>
+    <!-- Pas d'ombre portée : l'ornement flotte sur un fond uni sans
+         plan de référence ; en plus les 4 coins tournent à 0/90/180/270°
+         donc l'ombre se retrouverait au-dessus ou à côté de la fleur. -->
 
     <!-- Sépales arrière à la base de la fleur -->
     <path fill="#8FA378" stroke="#475437" stroke-width="1.3" stroke-linejoin="round"

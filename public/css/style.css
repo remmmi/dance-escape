@@ -58,50 +58,152 @@ body {
   position: fixed;
   pointer-events: none;
   background: url('/img/ornament-corner.svg') no-repeat center / contain;
-  z-index: 1; /* derrière le contenu mais devant le body gradient */
+  /* Pas de z-index : auto + ordre DOM (ornements AVANT les .screen
+     dans index.html) → les .screen et leur contenu (bouton, dancer)
+     peignent par-dessus les ornements, sans avoir à se rajouter un
+     z-index. Le body gradient reste en arrière-plan natif. */
 }
 
-/* Grands ornements d'angle (x2) */
+/* Grands ornements d'angle (x4).
+   ============================================================
+   Structure : un wrapper .corner-* (positionné, sway) + un
+   pseudo-élément ::before qui porte la SVG, la rotation de base
+   (orientation tournée vers le centre) et le reveal mask.
+   Pourquoi cette séparation : le sway doit pivoter depuis la
+   BASE de l'ornement (le coin de page), pas depuis le centre
+   du div. Or `transform-origin` s'applique à TOUTES les
+   transformations d'un élément, donc on ne peut pas avoir une
+   rotation de base center-pivot ET un sway base-pivot sur le
+   même élément. Le pseudo gère la base (center origin par
+   défaut), le wrapper gère le sway avec transform-origin posé
+   sur le coin correspondant.
+   ============================================================ */
 .corner-tl, .corner-tr, .corner-bl, .corner-br {
   width: clamp(320px, 48vmin, 560px);
   height: clamp(320px, 48vmin, 560px);
-  opacity: .75;
+  /* Le wrapper devient transparent : la SVG est sur ::before. */
+  background: none;
+  animation: corner-sway 8s ease-in-out infinite alternate;
 }
-.corner-tl { top: 1vmin;    left: 1vmin;    transform: rotate(0deg); }
-.corner-tr { top: 1vmin;    right: 1vmin;   transform: rotate(90deg); }
-.corner-br { bottom: 1vmin; right: 1vmin;   transform: rotate(180deg); }
-.corner-bl { bottom: 1vmin; left: 1vmin;    transform: rotate(270deg); }
+.corner-tl::before, .corner-tr::before, .corner-bl::before, .corner-br::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url('/img/ornament-corner.svg') no-repeat center / contain;
+  opacity: .75;
+  /* Gradient 135deg : transparent en haut-gauche du mask, opaque en bas-droite.
+     Mask size 220% (plus grand que le pseudo) → on glisse le mask de 0%/0%
+     (visible-area = haut-gauche du mask = TRANSPARENT → caché) jusqu'à
+     100%/100% (visible-area = bas-droite du mask = OPAQUE → montré).
+     Initial : caché. Animation : reveal vers visible. */
+  -webkit-mask-image: linear-gradient(135deg, transparent 0%, transparent 25%, #000 75%, #000 100%);
+          mask-image: linear-gradient(135deg, transparent 0%, transparent 25%, #000 75%, #000 100%);
+  -webkit-mask-size: 220% 220%;
+          mask-size: 220% 220%;
+  -webkit-mask-position: 0% 0%;
+          mask-position: 0% 0%;
+  -webkit-mask-repeat: no-repeat;
+          mask-repeat: no-repeat;
+  animation: corner-reveal 1.6s cubic-bezier(.4, 0, .2, 1) forwards;
+}
+.corner-tl::before { rotate:   0deg; animation-delay: 300ms; }
+.corner-tr::before { rotate:  90deg; animation-delay: 500ms; }
+.corner-br::before { rotate: 180deg; animation-delay: 700ms; }
+.corner-bl::before { rotate: 270deg; animation-delay: 900ms; }
+
+/* Offset négatif : la base de chaque ornement (SVG coord 0,0, où sortent
+   les whiplash) part hors-page → le motif "entre" dans l'écran plutôt
+   que de finir en pointe sèche. body a overflow:hidden → débordement
+   clippé. transform-origin pose le pivot du sway sur le coin de page
+   correspondant (= où la SVG (0,0) apparaît après la rotation du
+   pseudo) → l'ornement balance comme une plante accrochée au bord. */
+.corner-tl { top: -2vmin;    left: -2vmin;    transform-origin:   0%   0%;  animation-delay: 1900ms; }
+.corner-tr { top: -2vmin;    right: -2vmin;   transform-origin: 100%   0%;  animation-delay: 2400ms; }
+.corner-br { bottom: -2vmin; right: -2vmin;   transform-origin: 100% 100%;  animation-delay: 2900ms; }
+.corner-bl { bottom: -2vmin; left: -2vmin;    transform-origin:   0% 100%;  animation-delay: 3400ms; }
+
+@keyframes corner-reveal {
+  from { -webkit-mask-position: 0% 0%;     mask-position: 0% 0%; }
+  to   { -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
+}
+@keyframes corner-sway {
+  from { transform: rotate(-0.8deg); }
+  to   { transform: rotate( 0.8deg); }
+}
 
 /* Ornements de milieu de bord : plus petits, plus discrets,
    inverses horizontalement pour creer des paires miroirs face-a-face
-   sur chaque bord (haut & bas). */
+   sur chaque bord (haut & bas). Sway désynchronisé des coins :
+   période 7.3s (vs 8s des coins) → drift constant, ils ne se
+   ré-alignent jamais pendant une session.
+   Même refactor que les coins : la rotation et le scale de base
+   vivent sur ::before (origine center), le wrapper gère le sway
+   avec transform-origin sur le côté où l'ornement "s'accroche"
+   au bord de la page (pendule). */
 .edge-top-left, .edge-top-right, .edge-bot-left, .edge-bot-right {
   width: clamp(220px, 32vmin, 360px);
   height: clamp(220px, 32vmin, 360px);
-  opacity: .55;
+  background: none; /* SVG est sur ::before maintenant */
+  animation: corner-sway 7.3s ease-in-out infinite alternate;
+}
+.edge-top-left::before, .edge-top-right::before,
+.edge-bot-left::before, .edge-bot-right::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url('/img/ornament-corner.svg') no-repeat center / contain;
+  opacity: .65;
 }
 /* Bord haut : deux ornements symetriques sortant vers le centre */
-.edge-top-left  { top: -2vmin; left:  35%;  transform: rotate(45deg) scale(.85); }
-.edge-top-right { top: -2vmin; right: 35%;  transform: rotate(45deg) scale(.85, -.85) scaleX(-1); }
+.edge-top-left::before  { rotate:  45deg; scale:  0.85; }
+.edge-top-right::before { rotate:  45deg; scale: -0.85; }
 /* Bord bas */
-.edge-bot-left  { bottom: -2vmin; left:  35%;  transform: rotate(225deg) scale(.85, -.85) scaleX(-1); }
-.edge-bot-right { bottom: -2vmin; right: 35%;  transform: rotate(225deg) scale(.85); }
+.edge-bot-left::before  { rotate: 225deg; scale: -0.85; }
+.edge-bot-right::before { rotate: 225deg; scale:  0.85; }
+
+/* Pivot pendule : top edges pendent du bord bas du div (côté intérieur
+   de la page), bottom edges pendent du bord haut. Désynchro par delay.
+   z-index : 3 edges sur 4 passent devant le bouton (z 2) pour l'effet
+   décoratif des whiplash qui se déploient au-dessus du contenu. Seule
+   edge-bot-left reste à z 1 pour ne pas mordre sur le bouton — mais
+   reste au-dessus du .hint (auto) sous le bouton pour cohérence. */
+.edge-top-left  { top: -2vmin;    left:  35%;  transform-origin: 50% 100%; animation-delay:  600ms; z-index: 3; }
+.edge-top-right { top: -2vmin;    right: 35%;  transform-origin: 50% 100%; animation-delay: 1300ms; z-index: 3; }
+.edge-bot-left  { bottom: -2vmin; left:  35%;  transform-origin: 50%   0%; animation-delay: 2000ms; z-index: 1; }
+.edge-bot-right { bottom: -2vmin; right: 35%;  transform-origin: 50%   0%; animation-delay: 2700ms; z-index: 3; }
 
 .screen {
   position: fixed; inset: 0;
   display: none;
   align-items: center; justify-content: center;
   padding: 4vmin;
+  /* z-index 10 : position: fixed crée un stacking context isolé.
+     Sans z-index explicite, le contexte de .screen est à z auto au
+     niveau body, donc même un z-index énorme sur le bouton à
+     l'intérieur reste piégé sous les ornements qui ont un z 1+ au
+     niveau body. On lève la .screen entière au-dessus des 8
+     ornements (max z 3), tout en restant sous les modales (z 50+). */
+  z-index: 10;
 }
 .screen.visible { display: flex; }
 
 .frame {
   text-align: center;
-  background: rgba(255, 255, 255, .78);
-  border: 2px solid rgba(71, 84, 55, .22);
+  /* Glassmorphism : fond translucide cream + backdrop-filter qui floute
+     ce qui passe derrière (notamment les ornaments edges qui mordent sur
+     la frame). saturate(135%) revigore les couleurs floutées pour éviter
+     le rendu lavé. Bordure blanchâtre fine + inset highlight = effet
+     "plaque de verre" qui colle au feel Art Nouveau délicat. */
+  background: rgba(251, 248, 241, .15);
+  -webkit-backdrop-filter: blur(8px) saturate(145%);
+          backdrop-filter: blur(8px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, .45);
   border-radius: 32px;
   padding: 7vmin 9vmin;
-  box-shadow: var(--shadow);
+  box-shadow:
+    var(--shadow),
+    inset 0 1px 0 rgba(255, 255, 255, .65),
+    inset 0 -1px 0 rgba(71, 84, 55, .08);
   max-width: 1100px;
 }
 
@@ -138,7 +240,15 @@ body {
   appearance: none;
   border: 0;
   cursor: pointer;
-  background: linear-gradient(180deg, var(--sage-500), var(--sage-700));
+  /* Position relative + z-index 49 : le bouton est au top de la pile
+     UI (au-dessus des 8 ornements quels qu'ils soient) tout en restant
+     en-dessous des modales (z 50+) qui doivent pouvoir le recouvrir
+     pendant une session. */
+  position: relative;
+  z-index: 49;
+  /* Gradient sauge seul ; le grain canson est posé en ::after avec
+     mix-blend-mode pour blender SUR le texte aussi, pas juste sous. */
+  background: linear-gradient(180deg, var(--sage-500), var(--sage-600));
   color: var(--cream);
   font-family: var(--font-body);
   font-weight: 700;
@@ -148,10 +258,27 @@ body {
   padding: 1em 2em;
   border-radius: 999px;
   box-shadow: var(--shadow), inset 0 1px 0 rgba(255,255,255,.35);
-  transition: transform .15s ease, box-shadow .2s ease, filter .2s ease;
+  transition: transform .5s ease, box-shadow .2s ease, filter .2s ease;
 }
-.start-btn:hover { transform: translateY(-2px); filter: brightness(1.06); }
-.start-btn:active { transform: translateY(1px); }
+/* Grain canson superposé : pseudo-élément absolu qui couvre tout le
+   bouton (gradient + texte). mix-blend-mode: overlay fait que les zones
+   claires du bruit éclaircissent ce qu'il y a dessous et les zones
+   foncées l'assombrissent → texture papier "imprimée" qui touche aussi
+   le texte cream (subtilement, vu qu'il est déjà clair). pointer-events
+   none pour ne pas voler le clic au bouton. */
+.start-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.45' numOctaves='3' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.7 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E") repeat;
+  pointer-events: none;
+  mix-blend-mode: overlay;
+  border-radius: inherit;
+  opacity: 0.28;
+}
+
+.start-btn:hover { transform: scale(1.01); filter: brightness(1.06); }
+.start-btn:active { transform: scale(0.985); transition-duration: .08s; }
 .start-btn:disabled,
 .start-btn.is-disabled {
   cursor: wait;
