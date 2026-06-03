@@ -9,9 +9,11 @@
     "dev": "node --watch server.js"
   },
   "dependencies": {
+    "archiver": "^8.0.0",
     "express": "^4.19.2",
     "multer": "^2.1.1",
-    "nodemailer": "^6.9.13"
+    "nodemailer": "^6.9.13",
+    "yauzl": "^3.3.2"
   },
   "engines": {
     "node": ">=18"

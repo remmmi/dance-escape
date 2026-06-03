@@ -17,6 +17,40 @@
     <a href="/" target="_blank" style="margin-left:auto;">↗ Kiosk</a>
   </header>
 
+  <!-- Boutons flottants pour exporter / importer la config complète
+       (settings + audio + SFX). Reste visibles au scroll, top-right,
+       pour pouvoir les invoquer depuis n'importe quel endroit du
+       formulaire. Permettent de cloner une instance en deux clics. -->
+  <div id="snapshot-floats"
+       style="position:fixed; top:5rem; right:1.2rem; z-index:50; display:flex; gap:.5rem; flex-direction:column; align-items:flex-end;">
+    <a href="/api/admin/state-zip" download
+       id="snapshot-dl"
+       title="Télécharge un .zip avec data/config.json + uploads/sfx/* + uploads/mp3/* — réimportable via le bouton ci-dessous sur une autre instance. Pas les vidéos invitées."
+       style="display:inline-flex; align-items:center; gap:.45rem;
+              padding:.55rem .95rem; border-radius:999px;
+              background:linear-gradient(135deg, var(--sage-600), var(--sage-700));
+              color:var(--cream); text-decoration:none;
+              font-family:'Inter', sans-serif; font-size:.78rem; font-weight:500;
+              box-shadow:0 4px 16px rgba(95,111,79,.32), 0 1px 3px rgba(0,0,0,.08);
+              border:1px solid rgba(255,255,255,.18);">
+      <span style="font-size:1rem; line-height:1;">⤓</span>
+      <span>Snapshot complet</span>
+    </a>
+    <label id="snapshot-ul-label"
+       title="Restaure les settings + SFX + fichiers locaux à partir d'un .zip téléchargé depuis une autre instance. Ecrase data/config.json + uploads/sfx/* + uploads/mp3/*."
+       style="display:inline-flex; align-items:center; gap:.45rem; cursor:pointer;
+              padding:.55rem .95rem; border-radius:999px;
+              background:linear-gradient(135deg, var(--rose), var(--rose-2));
+              color:var(--cream);
+              font-family:'Inter', sans-serif; font-size:.78rem; font-weight:500;
+              box-shadow:0 4px 16px rgba(168,106,92,.32), 0 1px 3px rgba(0,0,0,.08);
+              border:1px solid rgba(255,255,255,.18);">
+      <span style="font-size:1rem; line-height:1;">⤒</span>
+      <span id="snapshot-ul-text">Restaurer un snapshot</span>
+      <input id="snapshot-ul-input" type="file" accept=".zip,application/zip" hidden>
+    </label>
+  </div>
+
   <main>
     <h1>Réglages</h1>
     <p class="lead">Tous les paramètres de l'épreuve, modifiables à la volée.</p>
@@ -520,6 +554,34 @@
       renderSfx('buzzer');
       renderSfx('victory');
     })();
+
+    // ---- Snapshot import (POST /api/admin/state-zip) ----
+    // Confirmation explicite car ecrase config.json + SFX + audio local.
+    // Apres restore reussi, on recharge la page pour resynchroniser
+    // tous les champs avec la nouvelle config.
+    document.getElementById('snapshot-ul-input').addEventListener('change', async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (!file) return;
+      if (!confirm(`Restaurer « ${file.name} » ? Cela écrasera les réglages, les SFX et les fichiers audio locaux de cette instance. Action irréversible.`)) return;
+      const label = document.getElementById('snapshot-ul-text');
+      const orig = label.textContent;
+      label.textContent = 'Envoi…';
+      try {
+        const fd = new FormData();
+        fd.append('snapshot', file);
+        const r = await fetch('/api/admin/state-zip', { method: 'POST', body: fd });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const j = await r.json();
+        toast(`Restauré : ${j.restored.config} config, ${j.restored.sfx} SFX, ${j.restored.mp3} audio (${j.restored.skipped} ignoré${j.restored.skipped > 1 ? 's' : ''})`);
+        // Rechargement complet pour repartir d'un état propre avec la
+        // nouvelle config (le live config est en cache cote front).
+        setTimeout(() => location.reload(), 1500);
+      } catch (e) {
+        toast('Restauration échouée : ' + e.message, true);
+        label.textContent = orig;
+      }
+    });
   </script>
 </body>
 </html>

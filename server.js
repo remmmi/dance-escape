@@ -3,6 +3,8 @@
 const express = require('express');
 const multer = require('multer');
 const nodemailer = require('nodemailer');
+const { ZipArchive } = require('archiver');
+const yauzl = require('yauzl');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
@@ -236,8 +238,12 @@ app.get('/api/session/config', (_req, res) => {
   // Accepte .mp3 et .wav : Web Audio API decode les deux. .wav arrive
   // typiquement via le youtube-to-wav (notube) qui produit du PCM 16-bit
   // 44.1kHz — qualite CD, ideal pour l'audio kiosk.
+  // Un track est masque de la playlist si enabled === false (absence
+  // ou true → enabled par defaut). Les fichiers restent sur disque
+  // et dans l'admin, ils sont juste ignores par le pickTrack.
   const mp3Files = fs.readdirSync(MP3_DIR)
     .filter(f => /\.(mp3|wav)$/i.test(f))
+    .filter(f => !mp3Meta[f] || mp3Meta[f].enabled !== false)
     .map(f => ({
       type: 'mp3',
       url: '/uploads/mp3/' + encodeURIComponent(f),
@@ -246,13 +252,15 @@ app.get('/api/session/config', (_req, res) => {
       bpm: Number.isFinite(mp3Meta[f] && mp3Meta[f].bpm) ? mp3Meta[f].bpm : 0,
       startSeconds: Number.isFinite(mp3Meta[f] && mp3Meta[f].startSeconds) ? mp3Meta[f].startSeconds : 0
     }));
-  const ytItems = (cfg.youtube || []).map(y => ({
-    type: 'youtube',
-    videoId: y.videoId,
-    title: y.title || y.videoId,
-    startSeconds: Number.isFinite(y.startSeconds) ? y.startSeconds : 0,
-    bpm: Number.isFinite(y.bpm) ? y.bpm : 0
-  }));
+  const ytItems = (cfg.youtube || [])
+    .filter(y => y.enabled !== false)
+    .map(y => ({
+      type: 'youtube',
+      videoId: y.videoId,
+      title: y.title || y.videoId,
+      startSeconds: Number.isFinite(y.startSeconds) ? y.startSeconds : 0,
+      bpm: Number.isFinite(y.bpm) ? y.bpm : 0
+    }));
   const playlist = [...mp3Files, ...ytItems];
   res.json({
     timings: cfg.timings,
@@ -452,13 +460,16 @@ app.post('/api/admin/config', (req, res) => {
       .map(y => {
         const s = Number(y.startSeconds);
         const b = Number(y.bpm);
-        return {
+        const out = {
           videoId: String(y.videoId || '').trim(),
           title: String(y.title || '').trim(),
           startSeconds: Number.isFinite(s) && s >= 0 ? Math.floor(s) : 0,
           // BPM réaliste : 30–300. 0 = aucune valeur, animation par défaut.
           bpm: Number.isFinite(b) && b >= 30 && b <= 300 ? Math.round(b) : 0
         };
+        // enabled : on persiste uniquement false. Absence = true (defaut).
+        if (y.enabled === false) out.enabled = false;
+        return out;
       })
       .filter(y => y.videoId);
   }
@@ -475,7 +486,13 @@ app.post('/api/admin/config', (req, res) => {
       if (Number.isFinite(b) && b >= 30 && b <= 300) out.bpm = Math.round(b);
       const s = Number(entry.startSeconds);
       if (Number.isFinite(s) && s >= 0) out.startSeconds = Math.floor(s);
-      if (Object.keys(out).length > 0) next[k] = out;
+      // enabled : meme logique que YouTube — on persiste uniquement false.
+      if (entry.enabled === false) out.enabled = false;
+      // On garde l'entree meme vide : c'est un marqueur "fichier connu
+      // de la DB" (seede via upload zip, ou registered manuellement).
+      // Sans ca, un import zip qui pre-cree des entrees vides les perd
+      // au premier save admin.
+      next[k] = out;
     }
     cur.mp3Meta = next;
   }
@@ -524,7 +541,7 @@ app.post('/api/admin/smtp-test', async (req, res) => {
 // MP3 list / upload / delete
 app.get('/api/admin/mp3', (_req, res) => {
   const files = fs.readdirSync(MP3_DIR)
-    .filter(f => f.toLowerCase().endsWith('.mp3'))
+    .filter(f => /\.(mp3|wav)$/i.test(f))
     .map(f => {
       const st = fs.statSync(path.join(MP3_DIR, f));
       return { name: f, size: st.size, url: '/uploads/mp3/' + encodeURIComponent(f) };
@@ -538,19 +555,203 @@ const mp3Upload = multer({
     destination: (_req, _file, cb) => cb(null, MP3_DIR),
     filename: (_req, file, cb) => {
       const base = path.basename(file.originalname).replace(/[^A-Za-z0-9._-]/g, '_');
-      const safe = base.toLowerCase().endsWith('.mp3') ? base : base + '.mp3';
+      // Si pas d'extension audio reconnue, on tag en .mp3 par defaut
+      // (l'audio par defaut est compressed, .wav serait un piege a 30 MB).
+      const safe = /\.(mp3|wav)$/i.test(base) ? base : base + '.mp3';
       cb(null, safe);
     }
   }),
-  limits: { fileSize: 50 * 1024 * 1024 },
+  // 200 MB pour absorber les WAV PCM 16-bit 44.1kHz (4-5 min ≈ 40-50 MB,
+  // mais on monte au-dessus pour les morceaux 8+ min ou en HD).
+  limits: { fileSize: 200 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    if (!/\.mp3$/i.test(file.originalname)) return cb(new Error('MP3 uniquement'));
+    if (!/\.(mp3|wav)$/i.test(file.originalname)) return cb(new Error('MP3 ou WAV uniquement'));
     cb(null, true);
   }
 });
 
 app.post('/api/admin/mp3', mp3Upload.array('files', 20), (req, res) => {
   res.json({ ok: true, count: (req.files || []).length });
+});
+
+// Snapshot complet pour transfert d'instance a instance : config.json
+// + tous les SFX custom + tous les fichiers audio locaux. PAS les
+// vidéos invitées (~par instance, lourd, RGPD). PAS videos.json (ses
+// entries pointeraient vers des fichiers absents sur la cible). Le
+// destinataire decompresse à la racine du repo et obtient une instance
+// identique.
+app.get('/api/admin/state-zip', (_req, res) => {
+  const ts = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="dance-escape-snapshot-${ts}.zip"`);
+  // level 0 (store) : config.json est tout petit (qq KB), gain
+  // negligeable ; pour les WAV/MP3 deflate gaspille CPU pour <5% gain.
+  const archive = new ZipArchive({ zlib: { level: 0 } });
+  archive.on('error', err => {
+    console.error('[state-zip]', err.message);
+    if (!res.headersSent) res.status(500).end();
+    else res.destroy();
+  });
+  archive.pipe(res);
+  const cfgPath = path.join(DATA_DIR, 'config.json');
+  if (fs.existsSync(cfgPath)) archive.file(cfgPath, { name: 'data/config.json' });
+  if (fs.existsSync(SFX_DIR)) {
+    fs.readdirSync(SFX_DIR).forEach(f => {
+      const fp = path.join(SFX_DIR, f);
+      if (fs.statSync(fp).isFile()) archive.file(fp, { name: 'uploads/sfx/' + f });
+    });
+  }
+  if (fs.existsSync(MP3_DIR)) {
+    fs.readdirSync(MP3_DIR).filter(f => /\.(mp3|wav)$/i.test(f)).forEach(f => {
+      archive.file(path.join(MP3_DIR, f), { name: 'uploads/mp3/' + f });
+    });
+  }
+  archive.finalize();
+});
+
+// POST /api/admin/state-zip : applique un snapshot recu en upload sur
+// l'instance courante. Ecrase data/config.json + uploads/sfx/* +
+// uploads/mp3/*. PAS de purge des fichiers preexistants : si la cible
+// avait des MP3 absents du zip, ils restent (utile si on veut ajouter
+// des assets par-dessus un snapshot leger). Path traversal valide par
+// allowlist stricte.
+const stateUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 1024 * 1024 * 1024 } // 1 GB — large car snapshot complet peut peser 300+ MB
+});
+function safeStateEntryPath(name) {
+  if (!name || typeof name !== 'string') return null;
+  // Refuse path absolu, .. anywhere, separateurs Windows.
+  if (name.startsWith('/') || name.includes('..') || name.includes('\\')) return null;
+  if (name === 'data/config.json') return path.join(DATA_DIR, 'config.json');
+  if (name.startsWith('uploads/sfx/')) {
+    const base = name.slice('uploads/sfx/'.length);
+    if (!base || base.includes('/')) return null;
+    return path.join(SFX_DIR, base);
+  }
+  if (name.startsWith('uploads/mp3/')) {
+    const base = name.slice('uploads/mp3/'.length);
+    if (!base || base.includes('/') || !/\.(mp3|wav)$/i.test(base)) return null;
+    return path.join(MP3_DIR, base);
+  }
+  return null;
+}
+app.post('/api/admin/state-zip', stateUpload.single('snapshot'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'no snapshot file' });
+  yauzl.fromBuffer(req.file.buffer, { lazyEntries: true }, (err, zf) => {
+    if (err) return res.status(400).json({ error: 'invalid zip: ' + err.message });
+    const counts = { config: 0, sfx: 0, mp3: 0, skipped: 0 };
+    zf.readEntry();
+    zf.on('entry', (entry) => {
+      // Skip directories.
+      if (/\/$/.test(entry.fileName)) { zf.readEntry(); return; }
+      const dest = safeStateEntryPath(entry.fileName);
+      if (!dest) { counts.skipped++; zf.readEntry(); return; }
+      // Bucket pour le compteur de fin.
+      const bucket = dest.startsWith(DATA_DIR) ? 'config' :
+                     dest.startsWith(SFX_DIR)  ? 'sfx'    : 'mp3';
+      zf.openReadStream(entry, (err2, rs) => {
+        if (err2) { counts.skipped++; zf.readEntry(); return; }
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        const ws = fs.createWriteStream(dest);
+        rs.pipe(ws);
+        ws.on('close', () => { counts[bucket]++; zf.readEntry(); });
+        ws.on('error', (we) => {
+          console.error('[state-zip] write fail', entry.fileName, we.message);
+          counts.skipped++;
+          zf.readEntry();
+        });
+      });
+    });
+    zf.on('end', () => {
+      console.log('[state-zip] restored:', counts);
+      res.json({ ok: true, restored: counts });
+    });
+    zf.on('error', (e) => {
+      console.error('[state-zip]', e.message);
+      if (!res.headersSent) res.status(500).json({ error: e.message });
+    });
+  });
+});
+
+// POST /api/admin/mp3-zip : reception d'un .zip contenant des .mp3/.wav.
+// Chaque fichier est extrait dans MP3_DIR sous son basename (les paths
+// type "uploads/mp3/foo.wav" sont aplatis a "foo.wav"). Pour chaque
+// filename absent de mp3Meta on cree une entree vide — pour que la DB
+// liste tous les morceaux connus, le user remplit BPM/start ensuite.
+// Les entrees existantes ne sont JAMAIS touchees (idempotent : un
+// re-upload n'ecrase pas les BPM deja saisis).
+const mp3ZipUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 1024 * 1024 * 1024 }
+});
+app.post('/api/admin/mp3-zip', mp3ZipUpload.single('archive'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'no file' });
+  yauzl.fromBuffer(req.file.buffer, { lazyEntries: true }, (err, zf) => {
+    if (err) return res.status(400).json({ error: 'invalid zip: ' + err.message });
+    const counts = { imported: 0, seeded: 0, skipped: 0 };
+    const cfg = loadConfig();
+    cfg.mp3Meta = (cfg.mp3Meta && typeof cfg.mp3Meta === 'object') ? cfg.mp3Meta : {};
+    zf.readEntry();
+    zf.on('entry', (entry) => {
+      if (/\/$/.test(entry.fileName)) { zf.readEntry(); return; }
+      // Aplatis tout chemin -> basename (defense contre path traversal
+      // ET acceptation des zip plats comme structures).
+      const base = path.basename(entry.fileName).replace(/[^A-Za-z0-9._-]/g, '_');
+      if (!base || !/\.(mp3|wav)$/i.test(base)) { counts.skipped++; zf.readEntry(); return; }
+      const dest = path.join(MP3_DIR, base);
+      zf.openReadStream(entry, (err2, rs) => {
+        if (err2) { counts.skipped++; zf.readEntry(); return; }
+        const ws = fs.createWriteStream(dest);
+        rs.pipe(ws);
+        ws.on('close', () => {
+          counts.imported++;
+          if (!cfg.mp3Meta[base]) {
+            cfg.mp3Meta[base] = {}; // seed marker — user remplira
+            counts.seeded++;
+          }
+          zf.readEntry();
+        });
+        ws.on('error', (we) => {
+          console.error('[mp3-zip POST] write fail', base, we.message);
+          counts.skipped++;
+          zf.readEntry();
+        });
+      });
+    });
+    zf.on('end', () => {
+      try { saveConfig(cfg); } catch (e) { console.error('[mp3-zip POST] saveConfig', e.message); }
+      console.log('[mp3-zip POST] imported:', counts);
+      res.json({ ok: true, ...counts });
+    });
+    zf.on('error', (e) => {
+      console.error('[mp3-zip POST]', e.message);
+      if (!res.headersSent) res.status(500).json({ error: e.message });
+    });
+  });
+});
+
+// Stream un .zip de tous les fichiers locaux (.mp3/.wav) sans
+// compression (PCM/MP3 compressent peu, on gagne pas de bande passante
+// significative au prix de CPU + latence). Pas de buffer en RAM :
+// archiver pipe directement vers res.
+app.get('/api/admin/mp3-zip', (_req, res) => {
+  const files = fs.readdirSync(MP3_DIR).filter(f => /\.(mp3|wav)$/i.test(f));
+  if (files.length === 0) return res.status(404).json({ error: 'aucun fichier local' });
+  const ts = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="dance-escape-audio-${ts}.zip"`);
+  const archive = new ZipArchive({ zlib: { level: 0 } });
+  archive.on('error', err => {
+    console.error('[mp3-zip]', err.message);
+    if (!res.headersSent) res.status(500).end();
+    else res.destroy();
+  });
+  archive.pipe(res);
+  for (const f of files) {
+    archive.file(path.join(MP3_DIR, f), { name: f });
+  }
+  archive.finalize();
 });
 
 app.delete('/api/admin/mp3/:name', (req, res) => {

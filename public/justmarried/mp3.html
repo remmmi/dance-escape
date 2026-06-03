@@ -22,21 +22,40 @@
     <p class="lead">La playlist est tirée au sort à chaque session (shuffle de MP3 + YouTube).</p>
 
     <div class="card">
-      <h2>Fichiers MP3</h2>
-      <p class="help">Pas de MP3 sous la main ? Convertissez une vidéo YouTube en MP3 sur <a href="https://notube.lol/fr/" target="_blank" rel="noopener">notube.lol</a> (gratuit, sans inscription), puis déposez le fichier ci-dessous.</p>
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap;">
+        <h2 style="margin:0;">Fichiers locaux</h2>
+        <label style="display:inline-flex; align-items:center; gap:.5rem; cursor:pointer; user-select:none;">
+          <input type="checkbox" id="mp3-master" style="width:1.1rem; height:1.1rem; cursor:pointer;">
+          <span id="mp3-master-label" style="font-size:.85rem; color:var(--sage-700);">—</span>
+        </label>
+      </div>
+      <p class="help">MP3 ou WAV — lus localement via Web Audio (latence quasi-nulle, zéro dépendance réseau). Pas de fichier sous la main ? Convertissez une vidéo YouTube sur <a href="https://notube.lol/fr/" target="_blank" rel="noopener">notube.lol</a> (gratuit, sans inscription), puis déposez ci-dessous.</p>
       <p class="help"><strong>BPM</strong> : optionnel, pilote le rythme du danseur 💃 pendant le morceau. Pour trouver le BPM d'un titre que vous connaissez, cherchez-le sur <a href="https://tunebat.com" target="_blank" rel="noopener">tunebat.com</a> (ou son équivalent <a href="https://songbpm.com" target="_blank" rel="noopener">songbpm.com</a>). Laissez vide ou 0 pour conserver l'animation par défaut.</p>
       <div class="toolbar">
         <label class="btn" style="cursor:pointer;">
-          + Ajouter des MP3
-          <input id="mp3-input" type="file" accept=".mp3,audio/mpeg" multiple hidden>
+          + Ajouter des fichiers
+          <input id="mp3-input" type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" multiple hidden>
         </label>
         <span id="mp3-status" class="muted"></span>
       </div>
       <div id="mp3-list"></div>
+      <div class="toolbar" style="margin-top:.8rem; gap:.5rem;">
+        <a id="mp3-zip-dl" class="btn secondary" href="/api/admin/mp3-zip" download>⤓ Télécharger tous (.zip)</a>
+        <label class="btn secondary" style="cursor:pointer;" id="mp3-zip-ul-label" title="Importer un .zip de MP3/WAV : extrait dans uploads/mp3/ et seed la DB pour les nouveaux fichiers (n'écrase pas les BPM existants).">
+          <span id="mp3-zip-ul-text">⤒ Importer un .zip</span>
+          <input id="mp3-zip-ul-input" type="file" accept=".zip,application/zip" hidden>
+        </label>
+      </div>
     </div>
 
     <div class="card">
-      <h2>Liens YouTube (audio uniquement)</h2>
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap;">
+        <h2 style="margin:0;">Liens YouTube (audio uniquement)</h2>
+        <label style="display:inline-flex; align-items:center; gap:.5rem; cursor:pointer; user-select:none;">
+          <input type="checkbox" id="yt-master" style="width:1.1rem; height:1.1rem; cursor:pointer;">
+          <span id="yt-master-label" style="font-size:.85rem; color:var(--sage-700);">—</span>
+        </label>
+      </div>
       <p class="help">Coller une URL YouTube ou juste l'ID. La vidéo est masquée — seul le son est joué. Le timecode <code>?t=</code> ou <code>?start=</code> de l'URL est repris automatiquement, ou vous pouvez le saisir au format <code>s</code> ou <code>m:ss</code>.</p>
       <p class="help"><strong>BPM</strong> : optionnel, pilote le rythme du danseur 💃. Trouvez le BPM sur <a href="https://tunebat.com" target="_blank" rel="noopener">tunebat.com</a> ou <a href="https://songbpm.com" target="_blank" rel="noopener">songbpm.com</a>. Laissez vide pour l'animation par défaut.</p>
       <div id="yt-list"></div>
@@ -70,41 +89,90 @@
       }, 600);
     }
 
+    // Helpers pour mp3Meta : preserve les autres champs quand on modifie
+    // un seul (bpm OU enabled). Supprime l'entree si vide pour ne pas
+    // polluer config.json.
+    function setMp3MetaField(name, field, value) {
+      const cur = mp3Meta[name] ? { ...mp3Meta[name] } : {};
+      if (value === undefined || value === null) {
+        delete cur[field];
+      } else {
+        cur[field] = value;
+      }
+      if (Object.keys(cur).length === 0) delete mp3Meta[name];
+      else mp3Meta[name] = cur;
+    }
+
+    function isMp3Enabled(name) {
+      return !mp3Meta[name] || mp3Meta[name].enabled !== false;
+    }
+
+    let mp3FileList = [];
+
     async function loadMp3() {
       const [list, cfg] = await Promise.all([
         api('/api/admin/mp3'),
         api('/api/admin/config')
       ]);
       mp3Meta = (cfg && cfg.mp3Meta && typeof cfg.mp3Meta === 'object') ? { ...cfg.mp3Meta } : {};
+      mp3FileList = list;
+      renderMp3();
+    }
+
+    function renderMp3() {
       const root = document.getElementById('mp3-list');
-      if (list.length === 0) {
-        root.innerHTML = '<div class="empty">Aucun MP3 — ajoutez-en pour démarrer.</div>';
+      if (mp3FileList.length === 0) {
+        root.innerHTML = '<div class="empty">Aucun fichier audio — ajoutez-en pour démarrer.</div>';
+        updateMp3MasterState();
         return;
       }
-      const rows = list.map(f => {
+      const rows = mp3FileList.map(f => {
         const bpm = (mp3Meta[f.name] && mp3Meta[f.name].bpm) || '';
+        const ss = (mp3Meta[f.name] && mp3Meta[f.name].startSeconds) || 0;
+        const startVal = ss > 0 ? fmtTimecode(ss) : '';
+        const enabled = isMp3Enabled(f.name);
+        const rowStyle = enabled ? '' : 'opacity:.45;';
         return `
-          <tr>
+          <tr style="${rowStyle}">
+            <td><input type="checkbox" data-mp3-enabled="${escapeHtml(f.name)}" ${enabled ? 'checked' : ''} title="Inclure dans la playlist"></td>
             <td>♪ ${escapeHtml(f.name)}</td>
             <td class="muted">${fmtSize(f.size)}</td>
             <td><audio controls preload="none" src="${f.url}" style="height:32px;"></audio></td>
+            <td><input type="text" value="${escapeHtml(startVal)}" placeholder="0 ou 1:23" data-mp3-start="${escapeHtml(f.name)}" style="width:6rem;text-align:right;"></td>
             <td><input type="number" min="0" max="300" step="1" value="${bpm}" placeholder="—" data-bpm="${escapeHtml(f.name)}" style="width:5rem;text-align:right;"></td>
             <td style="text-align:right;">
               <button class="btn danger" data-del="${encodeURIComponent(f.name)}">Supprimer</button>
             </td>
           </tr>`;
       }).join('');
-      root.innerHTML = `<table class="list"><thead><tr><th>Fichier</th><th>Taille</th><th>Écoute</th><th>BPM</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+      root.innerHTML = `<table class="list"><thead><tr><th style="width:2rem;"></th><th>Fichier</th><th>Taille</th><th>Écoute</th><th>Départ</th><th>BPM</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
       root.querySelectorAll('[data-bpm]').forEach(inp => {
         inp.addEventListener('input', () => {
           const name = inp.getAttribute('data-bpm');
           const v = parseInt(inp.value, 10);
-          if (Number.isFinite(v) && v >= 30 && v <= 300) {
-            mp3Meta[name] = { bpm: v };
-          } else {
-            delete mp3Meta[name];
-          }
+          if (Number.isFinite(v) && v >= 30 && v <= 300) setMp3MetaField(name, 'bpm', v);
+          else setMp3MetaField(name, 'bpm', undefined);
           scheduleMp3MetaSave();
+        });
+      });
+      root.querySelectorAll('[data-mp3-start]').forEach(inp => {
+        inp.addEventListener('input', () => {
+          const name = inp.getAttribute('data-mp3-start');
+          const sec = parseTimecode(inp.value);
+          setMp3MetaField(name, 'startSeconds', sec > 0 ? sec : undefined);
+          scheduleMp3MetaSave();
+        });
+      });
+      root.querySelectorAll('[data-mp3-enabled]').forEach(cb => {
+        cb.addEventListener('change', () => {
+          const name = cb.getAttribute('data-mp3-enabled');
+          if (!cb.checked && !confirm(`Désactiver « ${name} » ? Le morceau ne sera plus tiré dans la playlist.`)) {
+            cb.checked = true;
+            return;
+          }
+          setMp3MetaField(name, 'enabled', cb.checked ? undefined : false);
+          scheduleMp3MetaSave();
+          renderMp3(); // redessine pour mettre a jour l'opacite + master toggle
         });
       });
       root.querySelectorAll('[data-del]').forEach(b => {
@@ -118,6 +186,18 @@
           } catch (e) { toast(e.message, true); }
         });
       });
+      updateMp3MasterState();
+    }
+
+    function updateMp3MasterState() {
+      const master = document.getElementById('mp3-master');
+      if (!master) return;
+      const total = mp3FileList.length;
+      const enabledCount = mp3FileList.filter(f => isMp3Enabled(f.name)).length;
+      master.checked = total > 0 && enabledCount === total;
+      master.indeterminate = enabledCount > 0 && enabledCount < total;
+      const lab = document.getElementById('mp3-master-label');
+      if (lab) lab.textContent = total === 0 ? 'Aucun fichier' : `${enabledCount} / ${total} activés`;
     }
 
     document.getElementById('mp3-input').addEventListener('change', async (ev) => {
@@ -199,17 +279,25 @@
       return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
     }
 
+    function isYtEnabled(y) { return y && y.enabled !== false; }
+
     function renderYt() {
       const root = document.getElementById('yt-list');
       if (!ytItems.length) {
         root.innerHTML = '<div class="empty">Aucun lien YouTube.</div>';
+        updateYtMasterState();
         return;
       }
       root.innerHTML = ytItems.map((y, i) => {
         const bpmVal = (y.bpm && y.bpm > 0) ? y.bpm : '';
         const startVal = y.startSeconds > 0 ? fmtTimecode(y.startSeconds) : '';
+        const enabled = isYtEnabled(y);
+        const rowOpacity = enabled ? '' : 'opacity:.45;';
         return `
-          <div class="row" style="grid-template-columns: 3fr 1.4fr 1fr 1fr auto; gap:.6rem; padding:.6rem .8rem; background:rgba(156,175,136,.18); border-radius:10px; margin-bottom:.4rem; align-items:end;">
+          <div class="row" style="grid-template-columns: auto 3fr 1.4fr 1fr 1fr auto; gap:.6rem; padding:.6rem .8rem; background:rgba(156,175,136,.18); border-radius:10px; margin-bottom:.4rem; align-items:end; ${rowOpacity}">
+            <div style="align-self:center; padding-bottom:.1rem;">
+              <input type="checkbox" data-yt-enabled="${i}" ${enabled ? 'checked' : ''} title="Inclure dans la playlist" style="width:1.1rem; height:1.1rem; cursor:pointer;">
+            </div>
             <div>
               <label style="font-size:.7rem; margin:0 0 .15rem; color:var(--sage-700);">Titre</label>
               <input type="text" value="${escapeHtml(y.title || '')}" data-yt-field="title" data-yt-i="${i}" placeholder="Titre du morceau">
@@ -246,12 +334,52 @@
           }
         });
       });
+      root.querySelectorAll('[data-yt-enabled]').forEach(cb => {
+        cb.addEventListener('change', () => {
+          const i = parseInt(cb.getAttribute('data-yt-enabled'), 10);
+          const title = ytItems[i].title || ytItems[i].videoId || '(sans titre)';
+          if (!cb.checked && !confirm(`Désactiver « ${title} » ? Le morceau ne sera plus tiré dans la playlist.`)) {
+            cb.checked = true;
+            return;
+          }
+          if (cb.checked) delete ytItems[i].enabled;
+          else ytItems[i].enabled = false;
+          scheduleYtSave();
+          renderYt();
+        });
+      });
       root.querySelectorAll('[data-yt-del]').forEach(b => {
         b.addEventListener('click', () => {
           ytItems.splice(parseInt(b.getAttribute('data-yt-del'), 10), 1);
           renderYt();
         });
       });
+      updateYtMasterState();
+    }
+
+    function updateYtMasterState() {
+      const master = document.getElementById('yt-master');
+      if (!master) return;
+      const total = ytItems.length;
+      const enabledCount = ytItems.filter(isYtEnabled).length;
+      master.checked = total > 0 && enabledCount === total;
+      master.indeterminate = enabledCount > 0 && enabledCount < total;
+      const lab = document.getElementById('yt-master-label');
+      if (lab) lab.textContent = total === 0 ? 'Aucun lien' : `${enabledCount} / ${total} activés`;
+    }
+
+    // Auto-save YouTube (debounce 600ms — meme cadence que mp3Meta).
+    // Le bouton "Enregistrer" reste utile pour les edits manuels qu'on
+    // veut pousser tout de suite, mais le toggle enable/disable bypasse
+    // l'attente.
+    let ytSaveTimer = null;
+    function scheduleYtSave() {
+      clearTimeout(ytSaveTimer);
+      ytSaveTimer = setTimeout(async () => {
+        try {
+          await api('/api/admin/config', { method: 'POST', body: JSON.stringify({ youtube: ytItems }) });
+        } catch (e) { toast('YouTube non sauvé : ' + e.message, true); }
+      }, 600);
     }
 
     // When the user pastes a URL with a timecode, auto-fill the start field
@@ -290,6 +418,69 @@
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     }
+
+    // Master toggle MP3 (Fichiers locaux). Si on decoche (= disable
+    // all) on demande confirmation ; cocher (= enable all) ne demande
+    // rien. Si etat intermediate, le click natif passe en checked
+    // donc tombe sur le branch "enable all".
+    document.getElementById('mp3-master').addEventListener('change', (ev) => {
+      const willEnable = ev.target.checked;
+      if (!willEnable) {
+        const n = mp3FileList.filter(f => isMp3Enabled(f.name)).length;
+        if (n > 0 && !confirm(`Désactiver les ${n} fichiers locaux ? La playlist n'inclura plus aucun fichier local jusqu'à réactivation.`)) {
+          ev.target.checked = true;
+          updateMp3MasterState();
+          return;
+        }
+      }
+      mp3FileList.forEach(f => {
+        setMp3MetaField(f.name, 'enabled', willEnable ? undefined : false);
+      });
+      scheduleMp3MetaSave();
+      renderMp3();
+    });
+
+    document.getElementById('yt-master').addEventListener('change', (ev) => {
+      const willEnable = ev.target.checked;
+      if (!willEnable) {
+        const n = ytItems.filter(isYtEnabled).length;
+        if (n > 0 && !confirm(`Désactiver les ${n} liens YouTube ? La playlist n'inclura plus aucun morceau YouTube jusqu'à réactivation.`)) {
+          ev.target.checked = true;
+          updateYtMasterState();
+          return;
+        }
+      }
+      ytItems.forEach(y => {
+        if (willEnable) delete y.enabled;
+        else y.enabled = false;
+      });
+      scheduleYtSave();
+      renderYt();
+    });
+
+    // ---- Import zip MP3/WAV (POST /api/admin/mp3-zip) ----
+    document.getElementById('mp3-zip-ul-input').addEventListener('change', async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (!file) return;
+      if (!confirm(`Importer « ${file.name} » ? Les fichiers .mp3/.wav contenus seront ajoutés à uploads/mp3/ (un fichier de même nom déjà présent sera écrasé). Les entrées DB existantes (BPM/Départ) ne sont pas modifiées.`)) return;
+      const label = document.getElementById('mp3-zip-ul-text');
+      const orig = label.textContent;
+      label.textContent = 'Envoi…';
+      try {
+        const fd = new FormData();
+        fd.append('archive', file);
+        const r = await fetch('/api/admin/mp3-zip', { method: 'POST', body: fd });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const j = await r.json();
+        toast(`Importé : ${j.imported} fichier${j.imported > 1 ? 's' : ''} (${j.seeded} nouveau${j.seeded > 1 ? 'x' : ''} en DB, ${j.skipped} ignoré${j.skipped > 1 ? 's' : ''})`);
+        label.textContent = orig;
+        loadMp3();
+      } catch (e) {
+        toast('Import échoué : ' + e.message, true);
+        label.textContent = orig;
+      }
+    });
 
     (async () => {
       try {
