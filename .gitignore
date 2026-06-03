@@ -24,3 +24,13 @@ data/config.json
 data/videos.json
 data/videos-deleted.json
 data/*.backup-*
+
+# Fichiers audio locaux : trop lourds pour le repo (typiquement
+# ~40-150 MB par WAV). Ils vivent sur le VPS uniquement. mp3Meta dans
+# DEFAULT_CONFIG (server.js) suffit pour annoncer la playlist attendue
+# — il suffit d'uploader les bons noms de fichier sur le VPS pour que
+# la playlist se cable automatiquement (cf. fs.readdirSync + mp3Meta
+# lookup dans /api/session/config).
+uploads/mp3/*.wav
+uploads/mp3/*.mp3
+!uploads/mp3/.gitkeep
