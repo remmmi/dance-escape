@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Réglages · Just Married</title>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=Marcellus&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/justmarried/css/admin.css">
+    <link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/justmarried/css/admin.css">
 </head>
 <body>
   <header class="nav">
@@ -167,7 +167,16 @@
       <h2>URL publique</h2>
       <label>Base de lien envoyée dans les emails</label>
       <input type="url" id="base-url" placeholder="https://dance.notre-mariage.fr">
-      <div class="help">Laissez vide en local. Sans slash final.</div>
+      <div class="help" style="line-height:1.55;">
+        Préfixe d'URL utilisé pour construire les liens des emails (vers <code>/v.html?id=…</code>) et pour décider si l'instance peut joindre internet. Sans slash final.<br>
+        <strong>Que mettre selon ton cas :</strong>
+        <ul style="margin:.4rem 0 .2rem 1.2rem; padding:0;">
+          <li><strong>VPS prod avec HTTPS</strong> : ton domaine, ex. <code>https://dance.notre-mariage.fr</code> — les emails partent, les liens marchent.</li>
+          <li><strong>LAN du mariage</strong> (un kiosk + des spectateurs sur le même wifi) : <code>http://192.168.x.x:3033</code> — l'IP locale du laptop kiosk. Les liens email cliquent depuis n'importe quel device du LAN.</li>
+          <li><strong>Kiosk autonome offline</strong> (un seul laptop, pas de réseau) : <strong>laisser vide</strong>. Effet de bord souhaité : les morceaux YouTube sont automatiquement masqués de la playlist (sinon ils planteraient avec un timeout de 8 s sur l'API YT), et les emails ne sont pas envoyés.</li>
+          <li><strong>Dev local</strong> : <code>http://localhost:3033</code> si tu veux les liens email (mais les destinataires ne pourront pas les ouvrir hors de ton poste).</li>
+        </ul>
+      </div>
     </div>
 
     <div class="card">

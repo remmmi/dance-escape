@@ -252,7 +252,12 @@ app.get('/api/session/config', (_req, res) => {
       bpm: Number.isFinite(mp3Meta[f] && mp3Meta[f].bpm) ? mp3Meta[f].bpm : 0,
       startSeconds: Number.isFinite(mp3Meta[f] && mp3Meta[f].startSeconds) ? mp3Meta[f].startSeconds : 0
     }));
-  const ytItems = (cfg.youtube || [])
+  // Heuristique offline : publicBaseUrl vide → on suppose que l'instance
+  // n'a pas d'acces internet sortant (kiosk local au mariage sans wifi,
+  // dev hors-ligne, etc.). On masque les morceaux YouTube de la playlist
+  // pour eviter les 8s de timeout sur loadYouTubeAPI cote kiosk a chaque
+  // session. L'admin garde les voir/edit dans /justmarried/mp3.html.
+  const ytItems = (cfg.publicBaseUrl ? (cfg.youtube || []) : [])
     .filter(y => y.enabled !== false)
     .map(y => ({
       type: 'youtube',
@@ -380,7 +385,15 @@ async function sendVideoEmail(meta) {
     console.log('[mail] SMTP not configured, skipping');
     return;
   }
-  const base = publicBaseUrl || '';
+  // publicBaseUrl absent → on n'a pas d'URL absolue à mettre dans le mail.
+  // Envoyer un lien relatif type "/v.html?id=..." donnerait du href cassé
+  // chez le destinataire. Mieux vaut skip silencieusement (typique d'une
+  // instance locale / LAN-only / dev) que d'envoyer un mail inutilisable.
+  if (!publicBaseUrl) {
+    console.log('[mail] publicBaseUrl empty, skipping (instance probably local-only)');
+    return;
+  }
+  const base = publicBaseUrl;
   // Lien vers la page web publique de visionnage. Le destinataire n'a
   // pas les credentials admin, c'est une route publique non listée.
   const link = `${base}/v.html?id=${encodeURIComponent(meta.id)}`;
