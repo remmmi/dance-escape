@@ -77,21 +77,38 @@ restaurer ou purger définitivement les vidéos supprimées.
 
 ## Démarrage rapide
 
+**Une ligne** — clone + install + (optionnel) lance le serveur :
+
 ```bash
-npm install
-npm start
-# → kiosk : http://localhost:3000/
-# → admin : http://localhost:3000/justmarried/
+bash <(curl -fsSL https://raw.githubusercontent.com/remmmi/dance-escape/main/bootstrap.sh)
 ```
 
-Variables d'environnement :
+Variables exportables avant l'appel :
 
-- `PORT` (défaut `3000`)
-- `HOST` (défaut `0.0.0.0`)
+- `TARGET` — répertoire de clone (défaut `$HOME/dance-escape`)
+- `PORT` — port HTTP (défaut `3033`)
+- `START=1` — démarre le serveur après l'install (sinon affiche la commande à lancer)
 
-Pré-requis : **Node ≥ 18**. Dépendances minimales : `express`, `multer`,
-`nodemailer`. Pas de base de données — toute la config et les métadonnées
-vivent en JSON plat dans `data/`.
+Exemple : déploiement complet dans `/srv/dance` sur le port 3000, démarrage immédiat :
+
+```bash
+TARGET=/srv/dance PORT=3000 START=1 bash <(curl -fsSL https://raw.githubusercontent.com/remmmi/dance-escape/main/bootstrap.sh)
+```
+
+**Manuel** si tu préfères :
+
+```bash
+git clone https://github.com/remmmi/dance-escape.git
+cd dance-escape
+npm install --omit=dev
+PORT=3033 node server.js
+# → kiosk : http://localhost:3033/
+# → admin : http://localhost:3033/justmarried/
+```
+
+Pré-requis : **Node ≥ 18**, `git`, `npm`. Pas de base de données — toute la
+config et les métadonnées vivent en JSON plat dans `data/`. Pour cloner les
+réglages d'une autre instance, l'admin a un bouton ⤒ « Restaurer un snapshot ».
 
 ---
 
