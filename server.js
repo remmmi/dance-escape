@@ -96,10 +96,18 @@ const DEFAULT_CONFIG = {
     { videoId: 'gJLIiF15wjQ', title: 'Spice Girls — Wannabe',                        startSeconds: 49,  bpm: 110 },
     { videoId: 'ZRaOzXS1slI', title: 'Claude François — Alexandrie Alexandra',       startSeconds: 0,   bpm: 124 }
   ],
-  // Metadonnees BPM par fichier MP3, indexees par nom de fichier (e.g.
-  // "song.mp3"). Permet de piloter l'animation du danseur sur le tempo
-  // du morceau en cours. 0 ou absent = vitesse par defaut.
-  mp3Meta: {},
+  // Metadonnees par fichier audio local (.mp3 ou .wav), indexees par
+  // nom de fichier. { bpm } pilote l'animation danseur, { startSeconds }
+  // offset de demarrage du buffer (cf. AudioBufferSourceNode.start(0,
+  // offset)). 0 ou absent = defaut.
+  mp3Meta: {
+    'macarena-bayside-boys-remix.wav':          { bpm: 103, startSeconds: 0   },
+    'stach-stach-bratisla-boys.wav':            { bpm: 158, startSeconds: 30  },
+    'alexandrie-alexandra-claude-francois.wav': { bpm: 124, startSeconds: 0   },
+    'thriller-michael-jackson.wav':             { bpm: 118, startSeconds: 565 },
+    'sapes-comme-jamais-maitre-gims.wav':       { bpm: 100, startSeconds: 0   },
+    'wannabe-spice-girls.wav':                  { bpm: 110, startSeconds: 49  }
+  },
   // Modales annexes (independantes de la timeline T1-T5). Chaque entree
   // declenche un overlay au timestamp `t` (ms depuis T0) avec titre +
   // message pendant `duration`. N'affecte pas la musique ni les events.
@@ -225,14 +233,18 @@ app.get('/api/session/config', (_req, res) => {
   const cfg = loadConfig();
   // Build playlist from disk mp3s + youtube entries
   const mp3Meta = (cfg.mp3Meta && typeof cfg.mp3Meta === 'object') ? cfg.mp3Meta : {};
+  // Accepte .mp3 et .wav : Web Audio API decode les deux. .wav arrive
+  // typiquement via le youtube-to-wav (notube) qui produit du PCM 16-bit
+  // 44.1kHz — qualite CD, ideal pour l'audio kiosk.
   const mp3Files = fs.readdirSync(MP3_DIR)
-    .filter(f => f.toLowerCase().endsWith('.mp3'))
+    .filter(f => /\.(mp3|wav)$/i.test(f))
     .map(f => ({
       type: 'mp3',
       url: '/uploads/mp3/' + encodeURIComponent(f),
-      title: f.replace(/\.mp3$/i, ''),
+      title: f.replace(/\.(mp3|wav)$/i, ''),
       filename: f,
-      bpm: Number.isFinite(mp3Meta[f] && mp3Meta[f].bpm) ? mp3Meta[f].bpm : 0
+      bpm: Number.isFinite(mp3Meta[f] && mp3Meta[f].bpm) ? mp3Meta[f].bpm : 0,
+      startSeconds: Number.isFinite(mp3Meta[f] && mp3Meta[f].startSeconds) ? mp3Meta[f].startSeconds : 0
     }));
   const ytItems = (cfg.youtube || []).map(y => ({
     type: 'youtube',
@@ -256,18 +268,41 @@ app.get('/api/session/config', (_req, res) => {
   });
 });
 
-// Upload recorded video
+// Upload recorded video. On expose req._partialVideoFilename pour pouvoir
+// recuperer un fichier partiel si la requete s'abort en cours d'upload
+// (coupure 4G, F5, Shift+Esc avant T5+10). Multer ecrit deja les octets
+// recus via le diskStorage avant de detecter le close du socket : on
+// salvage simplement ce qui est arrive.
 const videoUpload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, VIDEOS_DIR),
-    filename: (_req, file, cb) => {
+    filename: (req, file, cb) => {
       const id = crypto.randomBytes(6).toString('hex');
       const ext = file.mimetype.includes('mp4') ? '.mp4' : '.webm';
-      cb(null, `${Date.now()}-${id}${ext}`);
+      const fname = `${Date.now()}-${id}${ext}`;
+      req._partialVideoFilename = fname;
+      cb(null, fname);
     }
   }),
   limits: { fileSize: 200 * 1024 * 1024 }
 });
+
+function registerVideo(req, fileInfo, salvaged) {
+  const meta = {
+    id: crypto.randomBytes(6).toString('hex'),
+    filename: fileInfo.filename,
+    size: fileInfo.size,
+    createdAt: new Date().toISOString(),
+    music: (req.body && req.body.music) || '',
+    musicType: (req.body && req.body.musicType) || ''
+  };
+  if (salvaged) meta.truncated = true;
+  const videos = loadVideos();
+  videos.unshift(meta);
+  saveVideos(videos);
+  sendVideoEmail(meta).catch(err => console.error('[mail] send failed:', err.message));
+  return meta;
+}
 
 // Endpoint PUBLIC (pas de Basic Auth) pour le viewer /v.html : retourne
 // metadata d'une video par id. Volontairement minimal : pas de leak
@@ -288,24 +323,41 @@ app.get('/api/v/:id', (req, res) => {
   });
 });
 
-app.post('/api/session/upload', videoUpload.single('video'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'no file' });
-  const meta = {
-    id: crypto.randomBytes(6).toString('hex'),
-    filename: req.file.filename,
-    size: req.file.size,
-    createdAt: new Date().toISOString(),
-    music: (req.body && req.body.music) || '',
-    musicType: (req.body && req.body.musicType) || ''
-  };
-  const videos = loadVideos();
-  videos.unshift(meta);
-  saveVideos(videos);
-
-  // Async email
-  sendVideoEmail(meta).catch(err => console.error('[mail] send failed:', err.message));
-
-  res.json({ ok: true, video: meta });
+app.post('/api/session/upload', (req, res) => {
+  videoUpload.single('video')(req, res, async (err) => {
+    // Cas erreur multer : requete abort (typiquement coupure 4G ou
+    // close client avant la fin du body). On regarde si un fichier
+    // partiel a ete ecrit sur disque : si oui, on l'integre comme une
+    // video normale, juste avec un flag `truncated:true`. Comme ca
+    // l'experience invite ne perd pas son enregistrement.
+    if (err) {
+      const fname = req._partialVideoFilename;
+      if (fname) {
+        try {
+          const fp = path.join(VIDEOS_DIR, fname);
+          const st = fs.statSync(fp);
+          if (st.size > 0) {
+            const meta = registerVideo(req, { filename: fname, size: st.size }, true);
+            console.log('[upload] salvaged partial:', fname, st.size, 'bytes —', err.message);
+            // Le client est probablement deja parti, mais on tente la reponse.
+            if (!res.headersSent) {
+              try { res.json({ ok: true, video: meta, salvaged: true }); } catch {}
+            }
+            return;
+          }
+        } catch {}
+      }
+      console.error('[upload] failed:', err.code || '?', err.message);
+      if (!res.headersSent) {
+        try { res.status(500).json({ error: err.message }); } catch {}
+      }
+      return;
+    }
+    // Cas normal
+    if (!req.file) return res.status(400).json({ error: 'no file' });
+    const meta = registerVideo(req, { filename: req.file.filename, size: req.file.size }, false);
+    res.json({ ok: true, video: meta });
+  });
 });
 
 async function sendVideoEmail(meta) {
@@ -411,16 +463,19 @@ app.post('/api/admin/config', (req, res) => {
       .filter(y => y.videoId);
   }
   if (incoming.mp3Meta && typeof incoming.mp3Meta === 'object') {
-    // On écrase la map complète. Validation : clé = nom safe, valeur = { bpm }.
+    // On écrase la map complète. Validation : clé = nom safe, valeur =
+    // { bpm, startSeconds }. bpm 30-300, startSeconds >= 0.
     const next = {};
     for (const k of Object.keys(incoming.mp3Meta)) {
       if (!isSafeName(k)) continue;
       const entry = incoming.mp3Meta[k];
       if (!entry || typeof entry !== 'object') continue;
+      const out = {};
       const b = Number(entry.bpm);
-      if (Number.isFinite(b) && b >= 30 && b <= 300) {
-        next[k] = { bpm: Math.round(b) };
-      }
+      if (Number.isFinite(b) && b >= 30 && b <= 300) out.bpm = Math.round(b);
+      const s = Number(entry.startSeconds);
+      if (Number.isFinite(s) && s >= 0) out.startSeconds = Math.floor(s);
+      if (Object.keys(out).length > 0) next[k] = out;
     }
     cur.mp3Meta = next;
   }

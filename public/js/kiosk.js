@@ -361,6 +361,10 @@
       // Prefer the preloaded AudioBuffer (zero-latency, sample-accurate).
       // Fall back to <audio> if the buffer isn't ready (e.g. just-added
       // track that hasn't been decoded yet).
+      // startSeconds : on demarre la lecture a cet offset dans le fichier
+      // (mirror du flow YouTube). 0 si non specifie. On clamp pour ne
+      // jamais depasser la duree, sinon Web Audio plante.
+      const startMp3 = Number(track.startSeconds) || 0;
       let buf = getCachedBuffer(track.url);
       if (!buf) {
         try { buf = await loadBuffer(track.url); } catch (e) { console.warn('mp3 decode failed', e); }
@@ -374,8 +378,11 @@
         musicGain.gain.setValueAtTime(musicTargetVolume, ctx.currentTime);
         musicSrc.connect(musicGain).connect(ctx.destination);
         musicStartCtxTime = ctx.currentTime;
-        currentTrackDurationMs = (buf.duration || 0) * 1000;
-        musicSrc.start(0);
+        const offset = Math.max(0, Math.min(startMp3, buf.duration - 0.1));
+        currentTrackDurationMs = Math.max(0, (buf.duration - offset) * 1000);
+        // AudioBufferSourceNode.start(when, offset) : 2eme arg = position
+        // dans le buffer en secondes.
+        musicSrc.start(0, offset);
       } else {
         musicEl = new Audio(track.url);
         musicEl.preload = 'auto';
@@ -383,7 +390,10 @@
         musicEl.volume = musicTargetVolume;
         // Capture duration once metadata loads; T5=0 needs it.
         musicEl.addEventListener('loadedmetadata', () => {
-          currentTrackDurationMs = (musicEl.duration || 0) * 1000;
+          if (startMp3 > 0) {
+            try { musicEl.currentTime = Math.max(0, Math.min(startMp3, musicEl.duration - 0.1)); } catch {}
+          }
+          currentTrackDurationMs = Math.max(0, ((musicEl.duration || 0) - startMp3) * 1000);
         }, { once: true });
         try { await musicEl.play(); } catch (e) { console.warn('mp3 play failed', e); }
       }
@@ -961,10 +971,14 @@
   async function uploadVideo(blob, durationMs) {
     const fixed = await patchWebmDuration(blob, durationMs);
     const ext = fixed.type.includes('mp4') ? 'mp4' : 'webm';
+    // Ordre des champs important : les metadonnees (music, musicType)
+    // d'abord, le gros blob video ensuite. Si la connexion meurt
+    // pendant l'upload du video, le serveur a deja parse music/musicType
+    // et peut salvager le fichier partiel comme une video normale.
     const fd = new FormData();
-    fd.append('video', fixed, `dance-${Date.now()}.${ext}`);
     fd.append('music', (currentTrack && currentTrack.title) || '');
     fd.append('musicType', (currentTrack && currentTrack.type) || '');
+    fd.append('video', fixed, `dance-${Date.now()}.${ext}`);
     try {
       const r = await fetch('/api/session/upload', { method: 'POST', body: fd });
       if (!r.ok) throw new Error('upload http ' + r.status);
